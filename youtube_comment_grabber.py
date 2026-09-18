@@ -119,7 +119,12 @@ def video_comments(video_id, verbose=verbose):
 			# moderationStatus requires authorization (e.g. channel owner)
 			# Extacting comments
 
-			# top level things
+			# did the youtube API change? 2024-01-30
+			# print("high level item: ", end='')
+			# print(item)
+			# did the youtube API change? 2024-01-30
+
+			# # top level things
 			comment_id = item['snippet']['topLevelComment']['id']
 			replycount = item['snippet']['totalReplyCount']
 
@@ -142,21 +147,30 @@ def video_comments(video_id, verbose=verbose):
 
 			# if reply is there
 			if (replycount > 0):
+				# did the youtube API change? 2024-01-30
+				#print(f"\nreplycount: {replycount} on {video_id}")
+				# did the youtube API change? 2024-01-30
+
 				# iterate through all reply
-				for reply in item['replies']['comments']:
-					id = item['id']
-					rs = reply['snippet']
+				try:
+					for reply in item['replies']['comments']:
+						id = item['id']
+						rs = reply['snippet']
 
-					reply_datetime_object = utc.localize(datetime.strptime(rs['updatedAt'], "%Y-%m-%dT%H:%M:%SZ"))
-					if (reply_datetime_object > last_date_check_utc): 
-						new_reply = True
-						if (verbose): print(f"\n\tNew replies")
-						if (verbose): print(f"\t[{rs['authorDisplayName']}]: {rs['textDisplay']}")
-						reply_publish_string = f"[{id}] Published: {rs['publishedAt']}"
-						if (rs['publishedAt'] != rs['updatedAt']):
-							reply_publish_string = f"{reply_publish_string}, Edited: {rs['updatedAt']}"
+						reply_datetime_object = utc.localize(datetime.strptime(rs['updatedAt'], "%Y-%m-%dT%H:%M:%SZ"))
+						if (reply_datetime_object > last_date_check_utc): 
+							new_reply = True
+							if (verbose): print(f"\n\tNew replies")
+							if (verbose): print(f"\t[{rs['authorDisplayName']}]: {rs['textDisplay']}")
+							reply_publish_string = f"[{id}] Published: {rs['publishedAt']}"
+							if (rs['publishedAt'] != rs['updatedAt']):
+								reply_publish_string = f"{reply_publish_string}, Edited: {rs['updatedAt']}"
 
-						if (verbose): print(f"\t{reply_publish_string}\n")
+							if (verbose): print(f"\t{reply_publish_string}\n")
+				except Exception as e:
+					# did the youtube API change? 2024-01-30
+					print("!", end='')
+					# did the youtube API change? 2024-01-30
 			#if (verbose): print('\n')
 
 		# Again repeat
