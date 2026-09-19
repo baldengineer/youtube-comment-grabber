@@ -1,3 +1,9 @@
+# No Longer Actively Developing
+
+My original need for this script went away, so it is no longer actively
+developed. The main branch remains functional, and the project is preserved as
+a reference for working with the YouTube Data API.
+
 # YouTube Comment Grabber
 
 This command-line tool checks a list of YouTube videos for comments or replies
