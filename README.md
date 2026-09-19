@@ -1,87 +1,80 @@
-![early screenshot](images/early_screenshot.png)
-# youtube-comment-grabber
-This code is pretty rough, but it might accidentally be helpful if you want to see examples of interacting with the YouTube API. Soon I'll be replacing this with a database version that's a bit more friendly to use.
+# YouTube Comment Grabber
 
-The purpose of the tool is to help find when people reply to videos on channels you do not own. Eventually, you'll be able to reply directly from the command line.
+This command-line tool checks a list of YouTube videos for comments or replies
+updated after a stored cutoff time. It is read-only with respect to YouTube.
 
-# First-time usage
-This script uses a virtual environment. It will pull in several python modules (including the Google Client API). Here's the general steps for setup.
+## Setup
 
-1. Get a YouTube Data API v3 API Key. (See section below)
-2. Setup Python virtual environment (see section below)
-5. Copy `.env_sample` to `.env`
-6. Edit `.env` to include your Youtube Data API v3 API Key.
-7. Edit `.env` to include your local timezone (([Here is a list of supported pytz timezones](https://gist.github.com/heyalexej/8bf688fd67d7199be4a1682b3eec7568)))
-8. Create (or edit) `last_check.txt` with date format `YYYY-MM-DD HH:MM:SS` (in your timezone). Good starting point is 24 hours ago.
-9. Edit `video_ids.txt` to contain at least 1 video id you want to check.
+1. Create a YouTube Data API v3 API key.
+2. Create and activate a virtual environment:
 
-## Setup Python Virtual Environment
-Here's the three steps that need to happen before the script runs. You only need to do #1 and #3 once.
-1. One time only, to create a python virtual environment (venv) with:
-```python3 -m venv venv```
+   ```text
+   python -m venv venv
+   .\venv\Scripts\activate
+   ```
 
-2. Activate the venv
-Unix: `source venv/bin/activate`
-Windows: `.\venv\Scripts\activate`
-(Use `deactivate` to leave the venv.)
+3. Install dependencies:
 
-3. Install Pip Packages
-```pip install -r requirements.txt```
+   ```text
+   python -m pip install -r requirements.txt
+   ```
 
-# Usage
-1. Activate the venv
-Unix: `source venv/bin/activate`
-Windows: `.\venv\Scripts\activate`
+4. Copy `.env_sample` to `.env` and set:
 
-2. To check for new comments, run `python youtube_comment_grabber.py`.
+   ```text
+   YT_API_KEY=your-api-key
+   local_timezone=America/Chicago
+   ```
 
-3. If you want to leave the venv, then use the `deactivate` command.
+5. Put the initial cutoff in `data/last_check.txt`, for example:
 
-It will check each video id and its comments for anything posted since the last time the script ran. 
+   ```text
+   2023-09-10 19:31:58
+   ```
 
-The script places the current date and time in a file called `last_check.txt`. Edit that date if you want to change the compare. 
+6. Put one video ID per line in `data/video_ids.txt`. Blank lines and lines
+   beginning with `#` are ignored.
 
-(Yeah, I know, this is messy. I have something better coming.)
+## Usage
 
-There isn't much in the way of error checking, so do not be surprised if the script just fails. 
+Run a normal scan:
 
-## Command Line Options
-Super basic commandline checks. Please use the same case for `noup`
-* `-q` is a quiet mode. You'll only get status updates and a list of URLs with new comments (or replies.)
-* `-noup` does not update the `last_check.txt`. (Good if you're testing video_ids or something)
-* `-h  lists these three amazing options`
+```text
+python youtube_comment_grabber.py
+```
 
-# Get YouTube Data API v3
-First, you'll need a Google API Key. There are many tutorials available on this process, but here are the are the basic steps:
+Useful options:
 
-1. Log in to [Google Developers Console](https://console.cloud.google.com/apis/dashboard).
-2. Create a new project.
-3. On the new project dashboard, click Explore & Enable APIs.
-4. In the library, navigate to **YouTube Data API v3** under YouTube APIs.
-5. Enable the API.
-6. Create a credential.
+```text
+python youtube_comment_grabber.py --quiet
+python youtube_comment_grabber.py --no-update
+python youtube_comment_grabber.py --cutoff "2024-01-01 00:00:00"
+python youtube_comment_grabber.py --file data/test_video_ids.txt
+```
 
-Creating the credential
-1. On the left side, go to **Credentials**
-2. Top of the screen click **+ Create Credentials** and select **API Key**
-3. After a few seconds, you'll see an API key. Save that.
+The scanner prints progress before each network request. `--quiet` hides the
+comment text but keeps progress and result URLs. `--no-update` leaves the
+cutoff file unchanged. A custom cutoff applies only to the current run.
 
-(Optionally, you can edit restrictions and limit the scope to the YouTube Data API v3.)
+The stored cutoff is updated only after every video completes successfully.
+If the API quota is exhausted or a video fails, the cutoff is not advanced so
+the next run can retry without silently losing comments.
 
-Save that key in a file called `.env` as:
-`YT_DATA_API = 'key goes here`
+## Testing
 
-## YouTube API Usage Note
-By default, you get 10,000 API requests per day quota. When this script runs, each video id it checks incurs a 1 quote cost. Google provides an [API quota dashboard](https://console.cloud.google.com/iam-admin/quotas), which you can access in the cloud console. More information is [available here](https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits) as well.
+The test suite uses fake API responses and makes no network calls:
 
-The next version of the script will cache comments and be smarter about which videos it checks. But even if you're tracking 100 videos, you can basically check them 3 times a day and still be under the limit. (It'll also track how many queries it is doing.)
+```text
+python -m unittest -v
+```
 
-Currently, this script does not do any create actions. It is read-only.
+## API quota
 
-# YouTube Video IDs
-The file `video_ids.txt` should contain a list of the IDs to check. One per line. You can use `#` as a comment. I'd suggest starting with 1 - 5
+YouTube Data API requests consume daily quota. A comment-thread request costs
+quota, and retrieving additional replies may require additional requests. The
+program stops when YouTube reports that the daily quota is exhausted.
 
-The video id appears at the end of the full video URL. For example:
-```https://www.youtube.com/watch?v=bqdyve-hhZY```
-The video id for that URL is: `bqdyve-hhZY`.
+## Video IDs
 
+A YouTube video ID is the value after `v=` in a video URL. For example, the ID
+in `https://www.youtube.com/watch?v=bqdyve-hhZY` is `bqdyve-hhZY`.

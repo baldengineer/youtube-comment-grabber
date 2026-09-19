@@ -1,251 +1,335 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
+"""Find new YouTube comments and replies for a list of videos.
 
+The program deliberately keeps configuration, API access, and reporting in
+separate functions. That makes the scanning logic usable with a fake client
+in tests and prevents importing this module from unexpectedly changing files
+or parsing the caller's command-line arguments.
+"""
+
+import argparse
 import os
 import sys
 import traceback
-
-from googleapiclient.discovery import build
 from datetime import datetime
-from pytz import timezone,utc
+from pathlib import Path
+
 from dotenv import load_dotenv
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from pytz import timezone, utc
 
 from stuff import handle_video_ids
 
-# TODO: Incorporate Rich (and maybe Textual) https://github.com/Textualize/rich
 
-print_help = False
-
-if ("-h" in sys.argv) or ("-H" in sys.argv):
-	print("This script supports these arguments:")
-	print("  -q    only print list of URLs (and status)")
-	print("  -noup does not update the data/last_check.txt file")
-	print("  -h    this message")
-	exit()
-
-if ("-q" in sys.argv) or ("-Q" in sys.argv):
-	verbose = False
-	print("Hiding comments (and other stuff)")
-else:
-	verbose = True
-	print("Showing comments (and other stuff) use -q to ignore")
-	
-# clear arrays for ids
-video_id_with_new = []
-video_id_errors = []
-video_id_counter = 0
-
-# TODO: Move these checks to a function
-# load from the module
-# sign-up on google api for the youtube data api v3
-# see readme.md for instructions
-#
-try:
-	load_dotenv('.env')
-except:
-	print("You need to create a .env file.")
-	exit()
-
-# YouTube Data API V3
-yt_api_key = os.getenv('YT_API_KEY')
-if (yt_api_key == None):
-	print("Set YT_API_KEY in the .env file")
-	exit()
-
-# Timey Whimey Stuff
-try:
-	local_timezone = timezone(os.getenv('local_timezone'))
-except:
-	print("ptzy is not happy with timezone string")
-	exit()
-
-## ! This is the compare time. 
-try:
-	with open("data/last_check.txt", 'r') as infile:
-		file_string = infile.read().strip()
-
-except:
-	print("Did you create a data/last_check.txt file? It should contain")
-	print("the earliest date to check against. For example:")
-	print("2023-09-10 19:31:58")
-	exit()
-
-last_date_check = datetime.strptime(file_string, "%Y-%m-%d %H:%M:%S") # in America/Chicago timezone
-last_date_check_utc = local_timezone.localize(last_date_check).astimezone(utc)
-
-# TODO: Handle cmd line arguments better and in a function
-# TODO: Add cmd line for reversing video ids
-# TODO: Check a single (or list?) of video ids from cmd line
-# TODO: Continious check?
-if ('-noup' in sys.argv) or ('-NOUP' in sys.argv):
-	print("Not updating data/last_check.txt")
-else:
-	print("Updating data/last_check.txt. Use -noup to skip this.")
-	# just in case we miss a comment by a second
-	with open("data/last_check.txt",'w') as outfile:
-		outfile.write(datetime.strftime(datetime.now(),"%Y-%m-%d %H:%M:%S"))
-
-def video_comments(video_id, verbose=verbose):
-	global video_id_with_new
-	global video_id_counter
-
-	# give update something is happening
-	video_id_counter = video_id_counter + 1
-	if (video_id_counter >= 10):
-		print(".")
-		video_id_counter = 0
-	else:
-		print(".", end='', flush=True)
-
-	#if (verbose): print(f"Handling: https://www.youtube.com/watch?v={video_id}")
-
-	# creating youtube resource object
-	youtube = build('youtube', 'v3', developerKey=yt_api_key)
-
-	# retrieve youtube video results
-	video_response=youtube.commentThreads().list(
-	part='snippet,replies',
-	videoId=video_id
-	).execute()
-	#video_response = handle_video_ids.yt_api_query(video_id, yt_api_key)
-
-	# ! iterate video response
-	new_comment = False
-	new_reply = False
-	while video_response:
-	
-		# extracting required info
-		# from each result object
-		for item in video_response['items']:
-			# moderationStatus requires authorization (e.g. channel owner)
-			# Extacting comments
-
-			# did the youtube API change? 2024-01-30
-			# print("high level item: ", end='')
-			# print(item)
-			# did the youtube API change? 2024-01-30
-
-			# # top level things
-			comment_id = item['snippet']['topLevelComment']['id']
-			replycount = item['snippet']['totalReplyCount']
-
-			# snippet level
-			cs = item['snippet']['topLevelComment']['snippet'] #comment_snippet
-			#comment = item['snippet']['topLevelComment']['snippet']['textDisplay']
-
-			# make nice clean string if it has been edited
-			comment_datetime_object = utc.localize(datetime.strptime(cs['updatedAt'], "%Y-%m-%dT%H:%M:%SZ"))
-			if (comment_datetime_object > last_date_check_utc): 
-				new_comment = True
-				if (verbose): print(f"\n\nNew top comment on: https://www.youtube.com/watch?v={video_id}")
-				publish_string = f"Published: {cs['publishedAt']}"
-				if (cs['publishedAt'] != cs['updatedAt']):
-					# hey, they made an edit!
-					publish_string = f"{publish_string}, Edited: {cs['updatedAt']}"
-
-				if (verbose): print(f"({comment_id}): {replycount} replies, Published: {cs['publishedAt']}") 
-				if (verbose): print(f"[{cs['authorDisplayName']}]: {cs['textDisplay']}") 
-
-			# if reply is there
-			if (replycount > 0):
-				# did the youtube API change? 2024-01-30
-				#print(f"\nreplycount: {replycount} on {video_id}")
-				# did the youtube API change? 2024-01-30
-
-				# iterate through all reply
-				try:
-					for reply in item['replies']['comments']:
-						id = item['id']
-						rs = reply['snippet']
-
-						reply_datetime_object = utc.localize(datetime.strptime(rs['updatedAt'], "%Y-%m-%dT%H:%M:%SZ"))
-						if (reply_datetime_object > last_date_check_utc): 
-							new_reply = True
-							if (verbose): print(f"\n\tNew replies")
-							if (verbose): print(f"\t[{rs['authorDisplayName']}]: {rs['textDisplay']}")
-							reply_publish_string = f"[{id}] Published: {rs['publishedAt']}"
-							if (rs['publishedAt'] != rs['updatedAt']):
-								reply_publish_string = f"{reply_publish_string}, Edited: {rs['updatedAt']}"
-
-							if (verbose): print(f"\t{reply_publish_string}\n")
-				except Exception as e:
-					# did the youtube API change? 2024-01-30
-					print("!", end='')
-					# did the youtube API change? 2024-01-30
-			#if (verbose): print('\n')
-
-		# Again repeat
-		if 'nextPageToken' in video_response:
-			video_response = youtube.commentThreads().list(
-					part = 'snippet,replies',
-					videoId = video_id,
-					pageToken = video_response['nextPageToken']
-				).execute()
-		else:
-			break
-	if (new_comment or new_reply):
-		#print(f"New Comment or reply: https://youtube.com/watch?v={video_id}")
-		video_id_with_new.append(video_id)
-
-def print_id_with_urL(video_ids):
-	for video_id in video_ids:
-		print(f"https://youtube.com/watch?v={video_id}")
-
-def main():
-	global youtube
-	global video_id_with_new
-	global video_id_errors
-
-	print(f"Checking for comments since {last_date_check.strftime('%Y-%m-%d %H:%M:%S')}")
-	video_ids = handle_video_ids.load_video_ids(verbose=True)
-	if (len(video_ids) > 0):
-		for video_id in video_ids:
-			# reset the youtube object
-			youtube = ""
-			try:
-				video_comments(video_id)
-			except Exception:
-				traceback.print_exc()
-				video_id_errors.append(video_id)
-				if (len(video_id_errors) > 5):
-					print("5 failures occured, aborting")
-					exit()
-
-	if (len(video_id_with_new) > 0):
-		print("\n------------------------------------")
-		print("Videos with new comments or replies:")
-		print_id_with_urL(video_id_with_new)
-		print("\n")
-
-	if (len(video_id_errors) > 0):
-		print("\n----------------")
-		print("ERROR WITH THESE:")
-		print_id_with_urL(video_id_errors)
-		print("\n")
-
-if __name__ == '__main__':
-	main()
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+YOUTUBE_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+DEFAULT_TIMEZONE = "America/Chicago"
 
 
+def parse_args(argv=None):
+    """Parse supported command-line options without doing any I/O."""
+    parser = argparse.ArgumentParser(
+        description="Check YouTube videos for new comments and replies."
+    )
+    parser.add_argument(
+        "-q", "--quiet", action="store_true",
+        help="Hide individual comments and print status and URLs only.",
+    )
+    parser.add_argument(
+        "-noup", "--no-update", action="store_true",
+        help="Do not update data/last_check.txt after a successful scan.",
+    )
+    parser.add_argument(
+        "-cutoff", metavar="DATE",
+        help=(
+            "Use DATE instead of data/last_check.txt "
+            f"({DATE_FORMAT.replace('%', '%%')})."
+        ),
+    )
+    parser.add_argument(
+        "-file", "--file", dest="video_file", default="data/video_ids.txt",
+        help="File containing one YouTube video ID per line.",
+    )
+    return parser.parse_args(argv)
 
-# Originally based this example:
-# https://www.geeksforgeeks.org/how-to-extract-youtube-comments-using-youtube-api-python/
 
-# Copyright (c) 2023 James Lewis (@baldengineer)
+def project_path(path_text):
+    """Resolve a relative user path from the project directory, not the CWD."""
+    path = Path(path_text)
+    return path if path.is_absolute() else BASE_DIR / path
 
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
 
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
+def load_timezone():
+    """Load the configured local timezone, using a safe documented default."""
+    load_dotenv(BASE_DIR / ".env")
+    timezone_name = os.getenv("local_timezone", DEFAULT_TIMEZONE)
+    try:
+        return timezone(timezone_name)
+    except Exception as exc:
+        raise ValueError(
+            f"Invalid local_timezone {timezone_name!r}: {exc}"
+        ) from exc
 
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
+
+def load_api_key():
+    """Return the API key from .env, or raise a useful configuration error."""
+    load_dotenv(BASE_DIR / ".env")
+    api_key = os.getenv("YT_API_KEY")
+    if not api_key:
+        raise ValueError("Set YT_API_KEY in the .env file")
+    return api_key
+
+
+def parse_cutoff(raw_value, local_tz, source):
+    """Parse a local cutoff timestamp and convert it to UTC for comparisons."""
+    try:
+        local_time = datetime.strptime(raw_value.strip(), DATE_FORMAT)
+    except ValueError as exc:
+        raise ValueError(
+            f"Date in {source} must use {DATE_FORMAT!r}; got {raw_value!r}"
+        ) from exc
+    return local_tz.localize(local_time).astimezone(utc)
+
+
+def load_cutoff(cutoff_argument, local_tz):
+    """Load the command-line cutoff or the stored cutoff file."""
+    if cutoff_argument:
+        return parse_cutoff(cutoff_argument, local_tz, "-cutoff")
+
+    cutoff_file = DATA_DIR / "last_check.txt"
+    try:
+        raw_value = cutoff_file.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"Create {cutoff_file} with a date such as 2023-09-10 19:31:58"
+        ) from exc
+    except OSError as exc:
+        raise ValueError(f"Could not read {cutoff_file}: {exc}") from exc
+    return parse_cutoff(raw_value, local_tz, str(cutoff_file))
+
+
+def save_cutoff(local_tz):
+    """Store the current local time after a complete, successful scan."""
+    cutoff_file = DATA_DIR / "last_check.txt"
+    timestamp = datetime.now(local_tz).strftime(DATE_FORMAT)
+    try:
+        cutoff_file.write_text(timestamp, encoding="utf-8")
+    except OSError as exc:
+        raise OSError(f"Could not write {cutoff_file}: {exc}") from exc
+    print(f"Updated {cutoff_file} -> {timestamp}")
+
+
+def build_client(api_key):
+    """Build one reusable YouTube client for the entire scan."""
+    return build("youtube", "v3", developerKey=api_key)
+
+
+def page_iterator(youtube, video_id):
+    """Yield every comment-thread page for ``video_id``."""
+    page_token = None
+    while True:
+        request = youtube.commentThreads().list(
+            part="snippet,replies",
+            videoId=video_id,
+            **({"pageToken": page_token} if page_token else {}),
+        )
+        response = request.execute()
+        yield response
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            return
+
+
+def reply_iterator(youtube, item):
+    """Yield all replies, fetching more when the thread response was partial.
+
+    YouTube may include only some replies in ``commentThreads.list`` while
+    still reporting the full ``totalReplyCount``. In that case, comments.list
+    is required to retrieve the remaining replies.
+    """
+    item_snippet = item.get("snippet", {})
+    inline_replies = item.get("replies", {}).get("comments", [])
+    expected_count = item_snippet.get("totalReplyCount", 0)
+    if expected_count <= len(inline_replies):
+        yield from inline_replies
+        return
+
+    parent = item_snippet.get("topLevelComment", {}).get("id")
+    if not parent:
+        yield from inline_replies
+        return
+
+    page_token = None
+    while True:
+        request = youtube.comments().list(
+            part="snippet",
+            parentId=parent,
+            maxResults=100,
+            **({"pageToken": page_token} if page_token else {}),
+        )
+        response = request.execute()
+        yield from response.get("items", [])
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            return
+
+
+def is_newer(snippet, cutoff_utc):
+    """Return true when a comment snippet has a valid timestamp after cutoff."""
+    timestamp = snippet.get("updatedAt")
+    if not timestamp:
+        return False
+    try:
+        updated_at = datetime.strptime(timestamp, YOUTUBE_TIMESTAMP_FORMAT)
+    except ValueError:
+        return False
+    return utc.localize(updated_at) > cutoff_utc
+
+
+def print_comment(snippet, header):
+    """Print useful fields from a comment without assuming optional data."""
+    print(header)
+    print(f"\t[{snippet.get('authorDisplayName', 'Unknown')}]: "
+          f"{snippet.get('textDisplay', '')}")
+    published = snippet.get("publishedAt", "unknown")
+    edited = snippet.get("updatedAt")
+    if edited and published != edited:
+        print(f"\t[Pub: {published}, Edited: {edited}]")
+    else:
+        print(f"\t[Pub: {published}]")
+
+
+def new_comment_video(youtube, video_id, cutoff_utc, verbose=True):
+    """Return ``video_id`` when any top-level comment or reply is new.
+
+    Quiet scans stop at the first match. Verbose scans continue through all
+    pages so the user receives every matching comment the API returns.
+    """
+    found = False
+    for response in page_iterator(youtube, video_id):
+        for item in response.get("items", []):
+            item_snippet = item.get("snippet", {})
+            top_level = item_snippet.get("topLevelComment", {}).get("snippet", {})
+
+            if is_newer(top_level, cutoff_utc):
+                found = True
+                if verbose:
+                    print(
+                        f"\nNew top comment on: "
+                        f"https://youtube.com/watch?v={video_id}"
+                    )
+                    print_comment(top_level, "\tComment")
+                else:
+                    return video_id
+
+            for reply in reply_iterator(youtube, item):
+                reply_snippet = reply.get("snippet", {})
+                if not is_newer(reply_snippet, cutoff_utc):
+                    continue
+                found = True
+                if verbose:
+                    print("\tNew reply")
+                    print_comment(reply_snippet, "\tReply")
+                else:
+                    return video_id
+    return video_id if found else None
+
+
+def is_quota_error(error):
+    """Identify daily-quota failures without hiding other API errors."""
+    return "quotaExceeded" in str(error) or "dailyLimitExceeded" in str(error)
+
+
+def run(youtube, video_ids, cutoff_utc, quiet):
+    """Scan videos and return ``(new_ids, error_ids, quota_limited)``."""
+    new_ids = []
+    error_ids = []
+    total = len(video_ids)
+
+    for index, video_id in enumerate(video_ids, start=1):
+        # Flush before the network request so a long request cannot look like
+        # a frozen program in a redirected terminal.
+        print(f"[{index}/{total}] Checking {video_id}", flush=True)
+        try:
+            result = new_comment_video(youtube, video_id, cutoff_utc, not quiet)
+        except HttpError as exc:
+            if is_quota_error(exc):
+                print(f"YouTube API quota exhausted after {index}/{total} videos.")
+                return new_ids, error_ids, True
+            print(f"YouTube API error for {video_id}: {exc}")
+            error_ids.append(video_id)
+            continue
+        except Exception:
+            traceback.print_exc()
+            error_ids.append(video_id)
+            if len(error_ids) >= 5:
+                print("Too many failures; aborting.")
+                break
+            continue
+
+        if result is not None:
+            new_ids.append(video_id)
+            print(f"  -> new comments found: https://youtube.com/watch?v={video_id}")
+        else:
+            print("  -> nothing new")
+
+    return new_ids, error_ids, False
+
+
+def print_urls(video_ids):
+    """Print stable YouTube URLs for a collection of video IDs."""
+    for video_id in video_ids:
+        print(f"https://youtube.com/watch?v={video_id}")
+
+
+def report(new_ids, error_ids, quota_limited):
+    """Print the scan summary in a compact, script-friendly format."""
+    if new_ids:
+        print("\n------------------------------------")
+        print("Videos with new comments or replies:")
+        print_urls(new_ids)
+    if error_ids:
+        print("\n----------------")
+        print("ERROR WITH THESE:")
+        print_urls(error_ids)
+    if quota_limited:
+        print("\nStopped early: quota resets at midnight UTC.")
+
+
+def main(argv=None):
+    """Run one scan and return a process exit code."""
+    args = parse_args(argv)
+    try:
+        local_tz = load_timezone()
+        cutoff_utc = load_cutoff(args.cutoff, local_tz)
+        video_ids = handle_video_ids.load_video_ids(project_path(args.video_file))
+        if not video_ids:
+            return 1
+
+        if args.cutoff:
+            cutoff_display = args.cutoff
+        else:
+            cutoff_display = cutoff_utc.astimezone(local_tz).strftime(DATE_FORMAT)
+        print(f"Checking for comments since {cutoff_display}")
+
+        youtube = build_client(load_api_key())
+        new_ids, error_ids, quota_limited = run(
+            youtube, video_ids, cutoff_utc, args.quiet
+        )
+        report(new_ids, error_ids, quota_limited)
+
+        # Advance the cutoff only when every video was scanned. A partial run
+        # would otherwise make missed comments impossible to find later.
+        if not args.no_update and not error_ids and not quota_limited:
+            save_cutoff(local_tz)
+        return 2 if quota_limited else (1 if error_ids else 0)
+    except (ValueError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

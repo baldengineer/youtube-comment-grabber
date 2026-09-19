@@ -1,0 +1,151 @@
+"""Offline tests for the comment scanner's non-network behavior."""
+
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+from pytz import timezone, utc
+
+import youtube_comment_grabber as grabber
+from stuff.handle_video_ids import load_video_ids
+
+
+class FakeRequest:
+    def __init__(self, response):
+        self.response = response
+
+    def execute(self):
+        return self.response
+
+
+class FakeCommentThreads:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    def list(self, **kwargs):
+        self.calls.append(kwargs)
+        page_number = len(self.calls) - 1
+        return FakeRequest(self.responses[page_number])
+
+
+class FakeComments:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def list(self, **kwargs):
+        self.calls.append(kwargs)
+        return FakeRequest(self.response)
+
+
+class FakeYoutube:
+    def __init__(self, responses, reply_response=None):
+        self.threads = FakeCommentThreads(responses)
+        self.replies = FakeComments(reply_response) if reply_response else None
+
+    def commentThreads(self):
+        return self.threads
+
+    def comments(self):
+        return self.replies
+
+
+def snippet(timestamp):
+    return {
+        "authorDisplayName": "Test author",
+        "textDisplay": "A test comment",
+        "publishedAt": timestamp,
+        "updatedAt": timestamp,
+    }
+
+
+class CommentGrabberTests(unittest.TestCase):
+    def test_loader_ignores_comments_and_reverses_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ids.txt"
+            path.write_text("first\n# ignored\n\nsecond\n", encoding="utf-8")
+            self.assertEqual(load_video_ids(path), ["second", "first"])
+
+    def test_cutoff_is_converted_from_local_time_to_utc(self):
+        local_tz = timezone("America/Chicago")
+        cutoff = grabber.parse_cutoff(
+            "2024-01-01 06:00:00", local_tz, "test"
+        )
+        self.assertEqual(cutoff, utc.localize(datetime(2024, 1, 1, 12, 0, 0)))
+
+    def test_new_comment_video_follows_next_page(self):
+        old_time = "2024-01-01T00:00:00Z"
+        new_time = "2024-01-02T00:00:00Z"
+        responses = [
+            {
+                "items": [],
+                "nextPageToken": "next",
+            },
+            {
+                "items": [{
+                    "snippet": {
+                        "topLevelComment": {"snippet": snippet(new_time)},
+                        "totalReplyCount": 0,
+                    }
+                }]
+            },
+        ]
+        youtube = FakeYoutube(responses)
+        cutoff = utc.localize(datetime(2024, 1, 1))
+
+        result = grabber.new_comment_video(youtube, "video", cutoff, verbose=False)
+
+        self.assertEqual(result, "video")
+        self.assertEqual(youtube.threads.calls[1]["pageToken"], "next")
+
+    def test_new_comment_video_fetches_partial_reply_set(self):
+        new_time = "2024-01-02T00:00:00Z"
+        item = {
+            "snippet": {
+                "topLevelComment": {"id": "parent"},
+                "totalReplyCount": 2,
+            },
+            "replies": {"comments": [snippet("2024-01-01T00:00:00Z")]},
+        }
+        youtube = FakeYoutube(
+            [{"items": [item]}],
+            {"items": [{"snippet": snippet(new_time)}]},
+        )
+        cutoff = utc.localize(datetime(2024, 1, 1))
+
+        result = grabber.new_comment_video(youtube, "video", cutoff, verbose=False)
+
+        self.assertEqual(result, "video")
+        self.assertEqual(youtube.replies.calls[0]["parentId"], "parent")
+
+    def test_failed_scan_does_not_update_cutoff(self):
+        with patch.object(grabber, "load_timezone", return_value=utc), \
+                patch.object(
+                    grabber, "load_cutoff",
+                    return_value=utc.localize(datetime(2024, 1, 1)),
+                ), \
+                patch.object(grabber, "load_api_key", return_value="key"), \
+                patch.object(
+                    grabber, "build_client",
+                    return_value=FakeYoutube([{"items": []}]),
+                ), \
+                patch.object(
+                    grabber.handle_video_ids,
+                    "load_video_ids",
+                    return_value=["video"],
+                ), \
+                patch.object(
+                    grabber, "run", return_value=([], ["video"], False)
+                ), \
+                patch.object(grabber, "save_cutoff") as save_cutoff:
+            result = grabber.main([])
+
+        self.assertEqual(result, 1)
+        save_cutoff.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
