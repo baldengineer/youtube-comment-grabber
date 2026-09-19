@@ -7,6 +7,12 @@ in tests and prevents importing this module from unexpectedly changing files
 or parsing the caller's command-line arguments.
 """
 
+# This runs before the relatively heavy Google API imports when the file is
+# launched directly. It gives immediate feedback without adding output when
+# another module imports the scanner for testing.
+if __name__ == "__main__":
+    print("Starting YouTube comment scan...", flush=True)
+
 import argparse
 import os
 import sys
@@ -301,10 +307,14 @@ def report(new_ids, error_ids, quota_limited):
 
 def main(argv=None):
     """Run one scan and return a process exit code."""
+    print("Reading command-line options...", flush=True)
     args = parse_args(argv)
     try:
+        print("Loading configuration...", flush=True)
         local_tz = load_timezone()
+        print("Loading cutoff timestamp...", flush=True)
         cutoff_utc = load_cutoff(args.cutoff, local_tz)
+        print(f"Loading video IDs from {project_path(args.video_file)}...", flush=True)
         video_ids = handle_video_ids.load_video_ids(project_path(args.video_file))
         if not video_ids:
             return 1
@@ -313,9 +323,13 @@ def main(argv=None):
             cutoff_display = args.cutoff
         else:
             cutoff_display = cutoff_utc.astimezone(local_tz).strftime(DATE_FORMAT)
-        print(f"Checking for comments since {cutoff_display}")
+        print(f"Checking for comments since {cutoff_display}", flush=True)
 
-        youtube = build_client(load_api_key())
+        print("Loading YouTube API credentials...", flush=True)
+        api_key = load_api_key()
+        print("Creating YouTube API client...", flush=True)
+        youtube = build_client(api_key)
+        print(f"Starting scan of {len(video_ids)} videos...", flush=True)
         new_ids, error_ids, quota_limited = run(
             youtube, video_ids, cutoff_utc, args.quiet
         )
