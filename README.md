@@ -50,11 +50,21 @@ python youtube_comment_grabber.py --quiet
 python youtube_comment_grabber.py --no-update
 python youtube_comment_grabber.py --cutoff "2024-01-01 00:00:00"
 python youtube_comment_grabber.py --file data/test_video_ids.txt
+python youtube_comment_grabber.py --output-json
 ```
 
 The scanner prints progress before each network request. `--quiet` hides the
 comment text but keeps progress and result URLs. `--no-update` leaves the
 cutoff file unchanged. A custom cutoff applies only to the current run.
+
+`--output-json` writes a report to `outputs/yt_comment_<timestamp>.json` after
+the scan. The JSON contains separate lists of detailed comment objects for
+`new_top_level_comments` and `new_replies`, a video-ID list for `errors`, plus
+the UTC generation time and quota status. Comment objects include the video
+URL, comment and parent IDs, author, rendered and original text, timestamps,
+like count, viewer rating, and the original API snippet. The output path is
+printed as the final line so another tool can capture it without parsing the
+rest of stdout.
 
 The stored cutoff is updated only after every video completes successfully.
 If the API quota is exhausted or a video fails, the cutoff is not advanced so

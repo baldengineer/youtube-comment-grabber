@@ -4,6 +4,7 @@ last_check.txt
 data/
 stuff/
 comments.db
+outputs/
 .DS_Store
 ._.DS_Store
 

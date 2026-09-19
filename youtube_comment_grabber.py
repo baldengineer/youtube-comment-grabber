@@ -14,6 +14,7 @@ if __name__ == "__main__":
     print("Starting YouTube comment scan...", flush=True)
 
 import argparse
+import json
 import os
 import sys
 import traceback
@@ -30,6 +31,7 @@ from stuff import handle_video_ids
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
+OUTPUT_DIR = BASE_DIR / "outputs"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 YOUTUBE_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 DEFAULT_TIMEZONE = "America/Chicago"
@@ -58,6 +60,10 @@ def parse_args(argv=None):
     parser.add_argument(
         "-file", "--file", dest="video_file", default="data/video_ids.txt",
         help="File containing one YouTube video ID per line.",
+    )
+    parser.add_argument(
+        "--output-json", action="store_true",
+        help="Write scan results to outputs/yt_comment_<timestamp>.json.",
     )
     return parser.parse_args(argv)
 
@@ -208,7 +214,39 @@ def print_comment(snippet, header):
         print(f"\t[Pub: {published}]")
 
 
-def new_comment_video(youtube, video_id, cutoff_utc, verbose=True):
+def comment_record(video_id, snippet, comment_id=None, parent_comment_id=None):
+    """Convert an API comment snippet into a JSON-safe agent record."""
+    author_channel = snippet.get("authorChannelId", {})
+    return {
+        "video_id": video_id,
+        "video_url": f"https://youtube.com/watch?v={video_id}",
+        "comment_id": comment_id,
+        "parent_comment_id": parent_comment_id,
+        "author": {
+            "display_name": snippet.get("authorDisplayName"),
+            "channel_id": author_channel.get("value"),
+        },
+        "text": snippet.get("textDisplay"),
+        "text_original": snippet.get("textOriginal"),
+        "published_at": snippet.get("publishedAt"),
+        "updated_at": snippet.get("updatedAt"),
+        "like_count": snippet.get("likeCount"),
+        "viewer_rating": snippet.get("viewerRating"),
+        "api_snippet": snippet,
+    }
+
+
+def record_event(events, event_name, record):
+    """Store a detailed event, while tolerating the old set-based API."""
+    if events is None:
+        return
+    if isinstance(events, set):
+        events.add(event_name)
+    else:
+        events.setdefault(event_name, []).append(record)
+
+
+def new_comment_video(youtube, video_id, cutoff_utc, verbose=True, events=None):
     """Return ``video_id`` when any top-level comment or reply is new.
 
     Quiet scans stop at the first match. Verbose scans continue through all
@@ -222,6 +260,15 @@ def new_comment_video(youtube, video_id, cutoff_utc, verbose=True):
 
             if is_newer(top_level, cutoff_utc):
                 found = True
+                record_event(
+                    events,
+                    "new_top_level_comments",
+                    comment_record(
+                        video_id,
+                        top_level,
+                        item_snippet.get("topLevelComment", {}).get("id"),
+                    ),
+                )
                 if verbose:
                     print(
                         f"\nNew top comment on: "
@@ -236,6 +283,16 @@ def new_comment_video(youtube, video_id, cutoff_utc, verbose=True):
                 if not is_newer(reply_snippet, cutoff_utc):
                     continue
                 found = True
+                record_event(
+                    events,
+                    "new_replies",
+                    comment_record(
+                        video_id,
+                        reply_snippet,
+                        reply.get("id"),
+                        item_snippet.get("topLevelComment", {}).get("id"),
+                    ),
+                )
                 if verbose:
                     print("\tNew reply")
                     print_comment(reply_snippet, "\tReply")
@@ -249,8 +306,13 @@ def is_quota_error(error):
     return "quotaExceeded" in str(error) or "dailyLimitExceeded" in str(error)
 
 
-def run(youtube, video_ids, cutoff_utc, quiet):
-    """Scan videos and return ``(new_ids, error_ids, quota_limited)``."""
+def run(youtube, video_ids, cutoff_utc, quiet, event_ids=None):
+    """Scan videos and return ``(new_ids, error_ids, quota_limited)``.
+
+    ``event_ids`` is an optional dictionary populated for machine-readable
+    output. Keeping it optional preserves a simple return value for callers
+    that only need the human-readable report.
+    """
     new_ids = []
     error_ids = []
     total = len(video_ids)
@@ -259,8 +321,14 @@ def run(youtube, video_ids, cutoff_utc, quiet):
         # Flush before the network request so a long request cannot look like
         # a frozen program in a redirected terminal.
         print(f"[{index}/{total}] Checking {video_id}", flush=True)
+        video_events = {
+            "new_top_level_comments": [],
+            "new_replies": [],
+        }
         try:
-            result = new_comment_video(youtube, video_id, cutoff_utc, not quiet)
+            result = new_comment_video(
+                youtube, video_id, cutoff_utc, not quiet, video_events
+            )
         except HttpError as exc:
             if is_quota_error(exc):
                 print(f"YouTube API quota exhausted after {index}/{total} videos.")
@@ -278,6 +346,9 @@ def run(youtube, video_ids, cutoff_utc, quiet):
 
         if result is not None:
             new_ids.append(video_id)
+            if event_ids is not None:
+                for event_name, records in video_events.items():
+                    event_ids[event_name].extend(records)
             print(f"  -> new comments found: https://youtube.com/watch?v={video_id}")
         else:
             print("  -> nothing new")
@@ -305,6 +376,28 @@ def report(new_ids, error_ids, quota_limited):
         print("\nStopped early: quota resets at midnight UTC.")
 
 
+def write_json_report(error_ids, event_ids, quota_limited, output_dir=OUTPUT_DIR):
+    """Write the scan outcome for tools that cannot reliably parse stdout."""
+    generated_at = datetime.now(utc).replace(microsecond=0)
+    timestamp = generated_at.strftime("%Y%m%dT%H%M%SZ")
+    output_path = Path(output_dir) / f"yt_comment_{timestamp}.json"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    report_data = {
+        "generated_at": generated_at.isoformat().replace("+00:00", "Z"),
+        "new_top_level_comments": event_ids["new_top_level_comments"],
+        "new_replies": event_ids["new_replies"],
+        "errors": error_ids,
+        "quota_limited": quota_limited,
+    }
+    try:
+        output_path.write_text(
+            json.dumps(report_data, indent=2) + "\n", encoding="utf-8"
+        )
+    except OSError as exc:
+        raise OSError(f"Could not write JSON report {output_path}: {exc}") from exc
+    return output_path
+
+
 def main(argv=None):
     """Run one scan and return a process exit code."""
     print("Reading command-line options...", flush=True)
@@ -330,8 +423,12 @@ def main(argv=None):
         print("Creating YouTube API client...", flush=True)
         youtube = build_client(api_key)
         print(f"Starting scan of {len(video_ids)} videos...", flush=True)
+        event_ids = {
+            "new_top_level_comments": [],
+            "new_replies": [],
+        }
         new_ids, error_ids, quota_limited = run(
-            youtube, video_ids, cutoff_utc, args.quiet
+            youtube, video_ids, cutoff_utc, args.quiet, event_ids
         )
         report(new_ids, error_ids, quota_limited)
 
@@ -339,6 +436,9 @@ def main(argv=None):
         # would otherwise make missed comments impossible to find later.
         if not args.no_update and not error_ids and not quota_limited:
             save_cutoff(local_tz)
+        if args.output_json:
+            output_path = write_json_report(error_ids, event_ids, quota_limited)
+            print(f"JSON output: {output_path}", flush=True)
         return 2 if quota_limited else (1 if error_ids else 0)
     except (ValueError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

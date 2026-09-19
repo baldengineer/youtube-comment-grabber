@@ -1,9 +1,12 @@
 """Offline tests for the comment scanner's non-network behavior."""
 
+import json
+import io
 import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from pytz import timezone, utc
@@ -95,10 +98,18 @@ class CommentGrabberTests(unittest.TestCase):
         ]
         youtube = FakeYoutube(responses)
         cutoff = utc.localize(datetime(2024, 1, 1))
+        events = {
+            "new_top_level_comments": [],
+            "new_replies": [],
+        }
 
-        result = grabber.new_comment_video(youtube, "video", cutoff, verbose=False)
+        result = grabber.new_comment_video(
+            youtube, "video", cutoff, verbose=False, events=events
+        )
 
         self.assertEqual(result, "video")
+        self.assertEqual(events["new_top_level_comments"][0]["comment_id"], None)
+        self.assertEqual(events["new_top_level_comments"][0]["text"], "A test comment")
         self.assertEqual(youtube.threads.calls[1]["pageToken"], "next")
 
     def test_new_comment_video_fetches_partial_reply_set(self):
@@ -115,11 +126,87 @@ class CommentGrabberTests(unittest.TestCase):
             {"items": [{"snippet": snippet(new_time)}]},
         )
         cutoff = utc.localize(datetime(2024, 1, 1))
+        events = {
+            "new_top_level_comments": [],
+            "new_replies": [],
+        }
 
-        result = grabber.new_comment_video(youtube, "video", cutoff, verbose=False)
+        result = grabber.new_comment_video(
+            youtube, "video", cutoff, verbose=False, events=events
+        )
 
         self.assertEqual(result, "video")
+        self.assertEqual(events["new_replies"][0]["parent_comment_id"], "parent")
+        self.assertEqual(
+            events["new_replies"][0]["author"]["display_name"],
+            "Test author",
+        )
         self.assertEqual(youtube.replies.calls[0]["parentId"], "parent")
+
+    def test_json_report_contains_machine_readable_categories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = grabber.write_json_report(
+                ["error-video"],
+                {
+                    "new_top_level_comments": [{
+                        "video_id": "top-video",
+                        "text": "A top-level comment",
+                    }],
+                    "new_replies": [{
+                        "video_id": "reply-video",
+                        "author": {"display_name": "Test author"},
+                    }],
+                },
+                False,
+                output_dir=directory,
+            )
+            report = json.loads(output_path.read_text(encoding="utf-8"))
+
+        self.assertRegex(output_path.name, r"^yt_comment_\d{8}T\d{6}Z\.json$")
+        self.assertEqual(
+            report["new_top_level_comments"][0]["text"],
+            "A top-level comment",
+        )
+        self.assertEqual(
+            report["new_replies"][0]["author"]["display_name"],
+            "Test author",
+        )
+        self.assertEqual(report["errors"], ["error-video"])
+        self.assertFalse(report["quota_limited"])
+
+    def test_json_path_is_last_line_of_output(self):
+        with patch.object(grabber, "load_timezone", return_value=utc), \
+                patch.object(
+                    grabber, "load_cutoff",
+                    return_value=utc.localize(datetime(2024, 1, 1)),
+                ), \
+                patch.object(grabber, "load_api_key", return_value="key"), \
+                patch.object(grabber, "build_client", return_value=object()), \
+                patch.object(
+                    grabber.handle_video_ids,
+                    "load_video_ids",
+                    return_value=["video"],
+                ), \
+                patch.object(
+                    grabber, "run", return_value=(
+                        ["video"], [], False
+                    ),
+                ), \
+                patch.object(grabber, "save_cutoff"), \
+                patch.object(
+                    grabber,
+                    "write_json_report",
+                    return_value=Path("outputs/report.json"),
+                ):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                result = grabber.main(["--output-json"])
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            output.getvalue().splitlines()[-1],
+            f"JSON output: {Path('outputs/report.json')}",
+        )
 
     def test_failed_scan_does_not_update_cutoff(self):
         with patch.object(grabber, "load_timezone", return_value=utc), \
