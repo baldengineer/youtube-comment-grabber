@@ -56,9 +56,9 @@ class FakeYoutube:
         return self.replies
 
 
-def snippet(timestamp):
+def snippet(timestamp, author="Test author"):
     return {
-        "authorDisplayName": "Test author",
+        "authorDisplayName": author,
         "textDisplay": "A test comment",
         "publishedAt": timestamp,
         "updatedAt": timestamp,
@@ -232,6 +232,111 @@ class CommentGrabberTests(unittest.TestCase):
 
         self.assertEqual(result, 1)
         save_cutoff.assert_not_called()
+
+    def test_is_author_allowed_case_insensitive_and_at_prefix(self):
+        author = snippet("2024-01-02T00:00:00Z", author="@BaldEngineer")
+        self.assertFalse(grabber.is_author_allowed(author, deny_users=["baldengineer"]))
+        self.assertTrue(grabber.is_author_allowed(author, allow_users=["baldengineer"]))
+        self.assertFalse(
+            grabber.is_author_allowed(
+                author, allow_users=["baldengineer"], deny_users=["@BALDENGINEER"]
+            )
+        )
+        self.assertFalse(grabber.is_author_allowed({}, allow_users=["someone"]))
+        self.assertTrue(grabber.is_author_allowed({}, deny_users=["someone"]))
+
+    def test_deny_user_skips_own_reply_and_top_level_but_keeps_others(self):
+        new_time = "2024-01-02T00:00:00Z"
+        item = {
+            "snippet": {
+                "topLevelComment": {
+                    "id": "parent",
+                    "snippet": snippet(new_time, author="@baldengineer"),
+                },
+                "totalReplyCount": 2,
+            },
+            "replies": {
+                "comments": [
+                    {"id": "r1", "snippet": snippet(new_time, author="@baldengineer")},
+                    {"id": "r2", "snippet": snippet(new_time, author="@Viewer")},
+                ]
+            },
+        }
+        youtube = FakeYoutube([{"items": [item]}])
+        cutoff = utc.localize(datetime(2024, 1, 1))
+        events = {"new_top_level_comments": [], "new_replies": []}
+
+        result = grabber.new_comment_video(
+            youtube, "video", cutoff, verbose=False, events=events,
+            deny_users=["baldengineer"],
+        )
+
+        self.assertEqual(result, "video")
+        self.assertEqual(events["new_top_level_comments"], [])
+        self.assertEqual([r["comment_id"] for r in events["new_replies"]], ["r2"])
+
+    def test_deny_user_returns_none_when_all_new_comments_ignored(self):
+        new_time = "2024-01-02T00:00:00Z"
+        item = {
+            "snippet": {
+                "topLevelComment": {
+                    "id": "parent",
+                    "snippet": snippet(new_time, author="@baldengineer"),
+                },
+                "totalReplyCount": 0,
+            }
+        }
+        youtube = FakeYoutube([{"items": [item]}])
+        cutoff = utc.localize(datetime(2024, 1, 1))
+        events = {"new_top_level_comments": [], "new_replies": []}
+
+        result = grabber.new_comment_video(
+            youtube, "video", cutoff, verbose=True, events=events,
+            deny_users=["@BaldEngineer"],
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(events["new_top_level_comments"], [])
+        self.assertEqual(events["new_replies"], [])
+
+    def test_allow_user_filters_to_matching_authors(self):
+        new_time = "2024-01-02T00:00:00Z"
+        item = {
+            "snippet": {
+                "topLevelComment": {
+                    "id": "parent",
+                    "snippet": snippet(new_time, author="@Stranger"),
+                },
+                "totalReplyCount": 2,
+            },
+            "replies": {
+                "comments": [
+                    {"id": "r1", "snippet": snippet(new_time, author="@Friend")},
+                    {"id": "r2", "snippet": snippet(new_time, author="@Other")},
+                ]
+            },
+        }
+        youtube = FakeYoutube([{"items": [item]}])
+        cutoff = utc.localize(datetime(2024, 1, 1))
+        events = {"new_top_level_comments": [], "new_replies": []}
+
+        result = grabber.new_comment_video(
+            youtube, "video", cutoff, verbose=True, events=events,
+            allow_users=["friend"],
+        )
+
+        self.assertEqual(result, "video")
+        self.assertEqual(events["new_top_level_comments"], [])
+        self.assertEqual([r["comment_id"] for r in events["new_replies"]], ["r1"])
+
+    def test_parse_args_accepts_repeated_allow_and_deny_users(self):
+        args = grabber.parse_args([
+            "--allow-user", "alice",
+            "--allow-user", "@bob",
+            "--deny-user", "baldengineer",
+        ])
+        self.assertEqual(args.allow_user, ["alice", "@bob"])
+        self.assertEqual(args.deny_user, ["baldengineer"])
 
 
 if __name__ == "__main__":

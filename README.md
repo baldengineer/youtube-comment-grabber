@@ -57,7 +57,13 @@ python youtube_comment_grabber.py --no-update
 python youtube_comment_grabber.py --cutoff "2024-01-01 00:00:00"
 python youtube_comment_grabber.py --file data/test_video_ids.txt
 python youtube_comment_grabber.py --output-json
+python youtube_comment_grabber.py --deny-user "@YourHandle"
+python youtube_comment_grabber.py --allow-user "@Friend"
 ```
+
+Use `--allow-user` and/or `--deny-user` (repeatable, case-insensitive, leading
+`@` optional) to filter comments and replies by author display name. When both
+are provided, `--deny-user` takes precedence.
 
 The scanner prints progress before each network request. `--quiet` hides the
 comment text but keeps progress and result URLs. `--no-update` leaves the

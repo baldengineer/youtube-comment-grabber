@@ -65,6 +65,21 @@ def parse_args(argv=None):
         "--output-json", action="store_true",
         help="Write scan results to outputs/yt_comment_<timestamp>.json.",
     )
+    parser.add_argument(
+        "--allow-user", action="append", default=[], metavar="USERNAME",
+        help=(
+            "Only include comments and replies from this author display name "
+            "(case-insensitive, leading '@' optional). May be repeated."
+        ),
+    )
+    parser.add_argument(
+        "--deny-user", action="append", default=[], metavar="USERNAME",
+        help=(
+            "Ignore comments and replies from this author display name "
+            "(case-insensitive, leading '@' optional). May be repeated; "
+            "takes precedence over --allow-user."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -189,6 +204,38 @@ def reply_iterator(youtube, item):
             return
 
 
+def normalize_usernames(usernames):
+    """Normalize a collection of usernames for case-insensitive matching."""
+    if not usernames:
+        return set()
+    normalized = set()
+    for name in usernames:
+        cleaned = name.strip().lstrip("@").casefold()
+        if cleaned:
+            normalized.add(cleaned)
+    return normalized
+
+
+def is_author_allowed(snippet, allow_users=None, deny_users=None):
+    """Return true when a comment author passes allow/deny filtering.
+
+    When both lists are supplied, ``deny_users`` takes precedence over
+    ``allow_users``. An empty or omitted ``allow_users`` allows any author
+    not present in ``deny_users``.
+    """
+    allow_set = normalize_usernames(allow_users)
+    deny_set = normalize_usernames(deny_users)
+    if not allow_set and not deny_set:
+        return True
+    raw_author = snippet.get("authorDisplayName") or ""
+    author = raw_author.strip().lstrip("@").casefold()
+    if author in deny_set:
+        return False
+    if allow_set and author not in allow_set:
+        return False
+    return True
+
+
 def is_newer(snippet, cutoff_utc):
     """Return true when a comment snippet has a valid timestamp after cutoff."""
     timestamp = snippet.get("updatedAt")
@@ -246,8 +293,11 @@ def record_event(events, event_name, record):
         events.setdefault(event_name, []).append(record)
 
 
-def new_comment_video(youtube, video_id, cutoff_utc, verbose=True, events=None):
-    """Return ``video_id`` when any top-level comment or reply is new.
+def new_comment_video(
+    youtube, video_id, cutoff_utc, verbose=True, events=None,
+    allow_users=None, deny_users=None,
+):
+    """Return ``video_id`` when any matching top-level comment or reply is new.
 
     Quiet scans stop at the first match. Verbose scans continue through all
     pages so the user receives every matching comment the API returns.
@@ -258,7 +308,9 @@ def new_comment_video(youtube, video_id, cutoff_utc, verbose=True, events=None):
             item_snippet = item.get("snippet", {})
             top_level = item_snippet.get("topLevelComment", {}).get("snippet", {})
 
-            if is_newer(top_level, cutoff_utc):
+            if is_newer(top_level, cutoff_utc) and is_author_allowed(
+                top_level, allow_users, deny_users
+            ):
                 found = True
                 record_event(
                     events,
@@ -281,6 +333,8 @@ def new_comment_video(youtube, video_id, cutoff_utc, verbose=True, events=None):
             for reply in reply_iterator(youtube, item):
                 reply_snippet = reply.get("snippet", {})
                 if not is_newer(reply_snippet, cutoff_utc):
+                    continue
+                if not is_author_allowed(reply_snippet, allow_users, deny_users):
                     continue
                 found = True
                 record_event(
@@ -306,7 +360,10 @@ def is_quota_error(error):
     return "quotaExceeded" in str(error) or "dailyLimitExceeded" in str(error)
 
 
-def run(youtube, video_ids, cutoff_utc, quiet, event_ids=None):
+def run(
+    youtube, video_ids, cutoff_utc, quiet, event_ids=None,
+    allow_users=None, deny_users=None,
+):
     """Scan videos and return ``(new_ids, error_ids, quota_limited)``.
 
     ``event_ids`` is an optional dictionary populated for machine-readable
@@ -327,7 +384,8 @@ def run(youtube, video_ids, cutoff_utc, quiet, event_ids=None):
         }
         try:
             result = new_comment_video(
-                youtube, video_id, cutoff_utc, not quiet, video_events
+                youtube, video_id, cutoff_utc, not quiet, video_events,
+                allow_users=allow_users, deny_users=deny_users,
             )
         except HttpError as exc:
             if is_quota_error(exc):
@@ -428,7 +486,8 @@ def main(argv=None):
             "new_replies": [],
         }
         new_ids, error_ids, quota_limited = run(
-            youtube, video_ids, cutoff_utc, args.quiet, event_ids
+            youtube, video_ids, cutoff_utc, args.quiet, event_ids,
+            allow_users=args.allow_user, deny_users=args.deny_user,
         )
         report(new_ids, error_ids, quota_limited)
 
